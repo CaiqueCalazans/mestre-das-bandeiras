@@ -1,0 +1,8 @@
+{
+  "name": "Mestre das Bandeiras",
+  "description": "Quiz interativo e Atlas completo com 195 países da ONU, 45 ilhas e territórios e os 27 estados do Brasil, com fichas geográficas e links para Wikipédia e IBGE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

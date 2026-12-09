@@ -1,0 +1,978 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import {
+  Globe, Trophy, Clock, Flame, RotateCcw, Play, CheckCircle2, XCircle,
+  Volume2, VolumeX, Sparkles, Award, ArrowRight, MapPin,
+  BookOpen, Filter, Zap, Heart, Gauge, Compass, Flag, Map, Grid,
+  BarChart3, Smartphone, Target
+} from 'lucide-react';
+
+import EarthGlobeLogo from './components/EarthGlobeLogo';
+import {
+  COUNTRIES_DB,
+  TERRITORIES_DB,
+  BRAZIL_STATES_DB,
+  type FlagItem
+} from './skills/knowledge-base/flagsDatabase';
+import KnowledgeCard from './skills/knowledge-base/KnowledgeCard';
+import FlagDisplay from './skills/flags-renderer/FlagDisplay';
+import {
+  TOTAL_FLAGS_COUNT,
+  getItemKey,
+  fisherYatesShuffle,
+  generateOptions,
+  getDifficultyLabel
+} from './skills/quiz-engine/quizUtils';
+import { useSoundEffects, useHaptics } from './skills/feedback-sensory/useFeedback';
+import { useProgress } from './skills/progress-tracker/useProgress';
+import AtlasView from './skills/atlas-encyclopedia/AtlasView';
+import ProgressView from './skills/progress-tracker/ProgressView';
+
+type ViewType = 'menu' | 'playing' | 'gameover' | 'atlas' | 'progress';
+type GameMode = 'classic' | 'blitz' | 'sudden';
+type ChallengeType = 'country' | 'pick-flag' | 'capital';
+
+export default function App() {
+  const [view, setView] = useState<ViewType>('menu');
+  const [scope, setScope] = useState<string>('world');
+  const [mode, setMode] = useState<GameMode>('classic');
+  const [challengeType, setChallengeType] = useState<ChallengeType>('country');
+  const [regionFilter, setRegionFilter] = useState<string>('Todos');
+  const [difficultyFilter, setDifficultyFilter] = useState<number>(0);
+  const [onlyUnmastered, setOnlyUnmastered] = useState<boolean>(false);
+
+  const [muted, setMuted] = useState<boolean>(false);
+  const [hapticsEnabled, setHapticsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('mdb_haptics_v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const {
+    highScore,
+    masteredSet,
+    matchHistory,
+    progressStats,
+    achievements,
+    markMastered,
+    recordMatch,
+    resetAllProgress,
+  } = useProgress();
+
+  // Estado da partida atual
+  const [questions, setQuestions] = useState<FlagItem[]>([]);
+  const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [options, setOptions] = useState<FlagItem[]>([]);
+  const [selectedIso, setSelectedIso] = useState<string | null>(null);
+  const [lastAnswerCorrect, setLastAnswerCorrect] = useState<boolean | null>(null);
+  const [lastEarnedRound, setLastEarnedRound] = useState<number>(0);
+  const [autoAdvancePaused, setAutoAdvancePaused] = useState<boolean>(false);
+
+  const [score, setScore] = useState<number>(0);
+  const [streak, setStreak] = useState<number>(0);
+  const [bestStreak, setBestStreak] = useState<number>(0);
+  const [correctCount, setCorrectCount] = useState<number>(0);
+  const [answeredCount, setAnsweredCount] = useState<number>(0);
+  const [timeLeft, setTimeLeft] = useState<number>(60);
+
+  const slotHistoryRef = useRef<number[]>([]);
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasSavedMatchRef = useRef<boolean>(false);
+  const matchStatsRef = useRef({ score: 0, correctCount: 0, answeredCount: 0, bestStreak: 0 });
+
+  // Estado do Atlas
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [atlasRegion, setAtlasRegion] = useState<string>('Todos');
+  const [atlasDifficulty, setAtlasDifficulty] = useState<number>(0);
+
+  const sounds = useSoundEffects(muted);
+  const haptics = useHaptics(hapticsEnabled);
+
+  const toggleHaptics = () => {
+    const next = !hapticsEnabled;
+    setHapticsEnabled(next);
+    try {
+      localStorage.setItem('mdb_haptics_v1', String(next));
+    } catch {
+      // Ignora erro de storage
+    }
+    if (next && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(15);
+    }
+  };
+
+  const activeDatabase = useMemo<FlagItem[]>(() => {
+    if (scope === 'brazil') return BRAZIL_STATES_DB;
+    if (scope === 'islands') return TERRITORIES_DB;
+    if (scope === 'all-world') return [...COUNTRIES_DB, ...TERRITORIES_DB];
+    return COUNTRIES_DB;
+  }, [scope]);
+
+  const availableRegions = useMemo<string[]>(() => {
+    if (scope === 'brazil') return ['Todas', 'Norte', 'Nordeste', 'Centro-Oeste', 'Sudeste', 'Sul'];
+    if (scope === 'islands') return ['Todas', 'Caribe & Atlântico', 'Europa & Ártico', 'Ásia', 'Oceania & Pacífico', 'Índico'];
+    if (scope === 'all-world') {
+      return [
+        'Todos', 'América', 'Europa', 'Ásia', 'África', 'Oceania',
+        'Caribe & Atlântico', 'Europa & Ártico', 'Oceania & Pacífico', 'Índico'
+      ];
+    }
+    return ['Todos', 'América', 'Europa', 'Ásia', 'África', 'Oceania'];
+  }, [scope]);
+
+  const handleSwitchScope = (newScope: string) => {
+    sounds.playClick();
+    haptics.impactLight();
+    setScope(newScope);
+    const defaultRegion = newScope === 'brazil' || newScope === 'islands' ? 'Todas' : 'Todos';
+    setRegionFilter(defaultRegion);
+    setAtlasRegion(defaultRegion);
+  };
+
+  const filteredPool = useMemo(() => {
+    return activeDatabase.filter((item) => {
+      const isAllRegions = regionFilter === 'Todos' || regionFilter === 'Todas';
+      const matchReg = isAllRegions || item.continent === regionFilter;
+      const matchDiff = difficultyFilter === 0 || item.difficulty === difficultyFilter;
+      return matchReg && matchDiff;
+    });
+  }, [activeDatabase, regionFilter, difficultyFilter]);
+
+  const unmasteredInPool = useMemo(() => {
+    return filteredPool.filter((item) => !masteredSet.has(getItemKey(item)));
+  }, [filteredPool, masteredSet]);
+
+  const clearAdvanceTimer = () => {
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+  };
+
+  const startGame = (selectedMode: GameMode) => {
+    sounds.playClick();
+    haptics.impactLight();
+    clearAdvanceTimer();
+
+    const basePool = filteredPool.length >= 4 ? filteredPool : activeDatabase;
+    const pool = onlyUnmastered && unmasteredInPool.length >= 4 ? unmasteredInPool : basePool;
+
+    const shuffledDeck = fisherYatesShuffle(pool);
+    const gameQuestions = selectedMode === 'classic' ? shuffledDeck.slice(0, 10) : shuffledDeck;
+
+    slotHistoryRef.current = [];
+    hasSavedMatchRef.current = false;
+    matchStatsRef.current = { score: 0, correctCount: 0, answeredCount: 0, bestStreak: 0 };
+
+    setMode(selectedMode);
+    setQuestions(gameQuestions);
+    setCurrentIndex(0);
+    setOptions(generateOptions(gameQuestions[0], basePool, activeDatabase, slotHistoryRef));
+    setSelectedIso(null);
+    setLastAnswerCorrect(null);
+    setLastEarnedRound(0);
+    setAutoAdvancePaused(false);
+    setScore(0);
+    setStreak(0);
+    setBestStreak(0);
+    setCorrectCount(0);
+    setAnsweredCount(0);
+    setTimeLeft(60);
+    setView('playing');
+  };
+
+  const finishGame = useCallback(
+    (finalScore: number) => {
+      clearAdvanceTimer();
+      sounds.playVictory();
+      haptics.victory();
+
+      if (!hasSavedMatchRef.current) {
+        hasSavedMatchRef.current = true;
+        const snapshot = matchStatsRef.current;
+        recordMatch({
+          id: Date.now(),
+          date: new Date().toISOString(),
+          scope,
+          mode,
+          challengeType,
+          score: finalScore,
+          correctCount: snapshot.correctCount,
+          answeredCount: snapshot.answeredCount,
+          bestStreak: snapshot.bestStreak,
+        });
+      }
+      setView('gameover');
+    },
+    [sounds, haptics, recordMatch, scope, mode, challengeType]
+  );
+
+  const advanceToNextQuestion = useCallback(() => {
+    clearAdvanceTimer();
+    const currentItem = questions[currentIndex];
+    if (!currentItem) return;
+
+    if (lastAnswerCorrect === false && mode === 'sudden') {
+      finishGame(score);
+      return;
+    }
+
+    const nextIdx = currentIndex + 1;
+    const pool = filteredPool.length >= 4 ? filteredPool : activeDatabase;
+
+    if (nextIdx >= questions.length) {
+      if (mode === 'blitz') {
+        const lastShownIso = currentItem.iso;
+        const reshuffled = fisherYatesShuffle(pool);
+        if (reshuffled.length > 1 && reshuffled[0].iso === lastShownIso) {
+          const swapIdx = 1 + Math.floor(Math.random() * (reshuffled.length - 1));
+          [reshuffled[0], reshuffled[swapIdx]] = [reshuffled[swapIdx], reshuffled[0]];
+        }
+        setQuestions(reshuffled);
+        setCurrentIndex(0);
+        setOptions(generateOptions(reshuffled[0], pool, activeDatabase, slotHistoryRef));
+        setSelectedIso(null);
+        setLastAnswerCorrect(null);
+        setAutoAdvancePaused(false);
+      } else {
+        finishGame(score);
+      }
+    } else {
+      setCurrentIndex(nextIdx);
+      setOptions(generateOptions(questions[nextIdx], pool, activeDatabase, slotHistoryRef));
+      setSelectedIso(null);
+      setLastAnswerCorrect(null);
+      setAutoAdvancePaused(false);
+    }
+  }, [questions, currentIndex, lastAnswerCorrect, mode, score, filteredPool, activeDatabase, finishGame]);
+
+  useEffect(() => {
+    if (view !== 'playing' || mode !== 'blitz') return;
+    if (timeLeft <= 0) {
+      finishGame(score);
+      return;
+    }
+    const timer = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 6 && prev > 1) sounds.playTick();
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [view, mode, timeLeft, score, finishGame, sounds]);
+
+  useEffect(() => {
+    if (view !== 'playing' || !selectedIso || autoAdvancePaused) {
+      clearAdvanceTimer();
+      return;
+    }
+    const delay = mode === 'blitz' ? 1100 : 3200;
+    advanceTimerRef.current = setTimeout(() => {
+      advanceToNextQuestion();
+    }, delay);
+    return () => clearAdvanceTimer();
+  }, [view, selectedIso, autoAdvancePaused, mode, advanceToNextQuestion]);
+
+  const handleAnswer = (chosenItem: FlagItem) => {
+    if (selectedIso) return;
+    const currentItem = questions[currentIndex];
+    const isCorrect = chosenItem.iso === currentItem.iso;
+
+    setSelectedIso(chosenItem.iso);
+    setLastAnswerCorrect(isCorrect);
+
+    const nextAnswered = answeredCount + 1;
+    setAnsweredCount(nextAnswered);
+
+    const challengeMultiplier =
+      challengeType === 'capital' ? 1.5 : challengeType === 'pick-flag' ? 1.2 : 1;
+
+    if (isCorrect) {
+      sounds.playCorrect();
+      haptics.success();
+
+      const newStreak = streak + 1;
+      const streakBonus = Math.min(newStreak * 25, 150);
+      const earnedThisRound = Math.round((100 + streakBonus) * challengeMultiplier);
+      const nextScore = score + earnedThisRound;
+      const nextCorrect = correctCount + 1;
+      const nextBestStreak = Math.max(bestStreak, newStreak);
+
+      matchStatsRef.current = {
+        score: nextScore,
+        correctCount: nextCorrect,
+        answeredCount: nextAnswered,
+        bestStreak: nextBestStreak,
+      };
+
+      setLastEarnedRound(earnedThisRound);
+      setScore(nextScore);
+      setStreak(newStreak);
+      setBestStreak(nextBestStreak);
+      setCorrectCount(nextCorrect);
+      markMastered(currentItem);
+
+      if (mode === 'blitz' && newStreak % 3 === 0) {
+        setTimeLeft((prev) => Math.min(prev + 4, 60));
+      }
+    } else {
+      sounds.playWrong();
+      haptics.error();
+      matchStatsRef.current = { ...matchStatsRef.current, answeredCount: nextAnswered };
+      setLastEarnedRound(0);
+      setStreak(0);
+    }
+  };
+
+  const atlasItems = useMemo(() => {
+    return activeDatabase.filter((item) => {
+      const isAllRegions = atlasRegion === 'Todos' || atlasRegion === 'Todas';
+      const matchesRegion = isAllRegions || item.continent === atlasRegion;
+      const matchesDifficulty = atlasDifficulty === 0 || item.difficulty === atlasDifficulty;
+      const q = searchTerm.toLowerCase();
+      const matchesQuery =
+        item.name.toLowerCase().includes(q) ||
+        item.capital.toLowerCase().includes(q) ||
+        (item.sovereignty && item.sovereignty.toLowerCase().includes(q)) ||
+        item.iso.toLowerCase() === q;
+      return matchesRegion && matchesDifficulty && matchesQuery;
+    });
+  }, [activeDatabase, atlasRegion, atlasDifficulty, searchTerm]);
+
+  const currentQuestion = questions[currentIndex];
+  const showBottomNav = view !== 'playing';
+
+  const navigateTab = (targetView: ViewType) => {
+    clearAdvanceTimer();
+    sounds.playClick();
+    haptics.impactLight();
+    setView(targetView);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const getChallengeLabel = () => {
+    if (challengeType === 'pick-flag') return 'Escolher Bandeira (1.2x)';
+    if (challengeType === 'capital') return 'Modo Capitais (1.5x)';
+    if (scope === 'brazil') return 'Estados do Brasil';
+    if (scope === 'islands') return 'Ilhas e Territórios';
+    return 'Países do Mundo';
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-sky-500 selection:text-white">
+      {/* HEADER COMPACTO (3 ZONAS) */}
+      <header className="border-b border-slate-800/80 bg-slate-900/80 backdrop-blur-md sticky top-0 z-20 safe-top">
+        <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-4 sm:gap-8">
+          <button
+            onClick={() => navigateTab('menu')}
+            className="flex items-center gap-2.5 group text-left whitespace-nowrap shrink-0"
+          >
+            <EarthGlobeLogo className="w-8 h-8 group-hover:rotate-12 transition-transform duration-300" />
+            <span className="font-display font-bold text-base sm:text-lg tracking-tight text-white">
+              Mestre das Bandeiras
+            </span>
+          </button>
+
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">
+            <button
+              onClick={() => navigateTab('menu')}
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-white ${
+                view === 'menu' || view === 'gameover' ? 'text-sky-400 underline underline-offset-8 decoration-2' : ''
+              }`}
+            >
+              Jogar
+            </button>
+            <button
+              onClick={() => navigateTab('atlas')}
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-white ${
+                view === 'atlas' ? 'text-emerald-400 underline underline-offset-8 decoration-2' : ''
+              }`}
+            >
+              Atlas
+            </button>
+            <button
+              onClick={() => navigateTab('progress')}
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-white ${
+                view === 'progress' ? 'text-amber-400 underline underline-offset-8 decoration-2' : ''
+              }`}
+            >
+              Progresso
+            </button>
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => navigateTab('progress')}
+              className="min-h-[40px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-amber-400 hover:bg-slate-800/70 text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap shrink-0 transition-colors"
+              title="Ver Recordes e Progresso"
+            >
+              <Trophy className="w-4 h-4 shrink-0" />
+              <span>{highScore.toLocaleString('pt-BR')}</span>
+            </button>
+
+            <button
+              onClick={toggleHaptics}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg transition-colors ${
+                hapticsEnabled
+                  ? 'text-emerald-400 hover:bg-slate-800/70'
+                  : 'text-slate-500 hover:bg-slate-800/70'
+              }`}
+              title={hapticsEnabled ? 'Vibração ativada' : 'Vibração desativada'}
+              aria-label={hapticsEnabled ? 'Desativar vibração' : 'Ativar vibração'}
+            >
+              <Smartphone className="w-4 h-4" />
+            </button>
+
+            <button
+              onClick={() => setMuted(!muted)}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-slate-800/70 text-slate-300 transition-colors"
+              title={muted ? 'Ativar som' : 'Silenciar'}
+              aria-label={muted ? 'Ativar som' : 'Silenciar'}
+            >
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* CONTEÚDO PRINCIPAL */}
+      <main className={`flex-1 max-w-5xl w-full mx-auto px-4 py-6 sm:py-8 flex flex-col ${showBottomNav ? 'pb-24 md:pb-10' : 'pb-8 justify-center'}`}>
+        {view === 'menu' && (
+          <div className="space-y-6 animate-fadeIn">
+            <div className="text-center space-y-2 max-w-2xl mx-auto">
+              <p className="text-xs sm:text-sm font-medium text-sky-400 tabular-nums">
+                {progressStats.totalMastered} de {TOTAL_FLAGS_COUNT} bandeiras dominadas ({progressStats.totalPct}%) · Flagpedia, IBGE & Wikipédia
+              </p>
+              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white [text-wrap:balance]">
+                Escolha seu Desafio
+              </h1>
+              <p className="text-slate-400 text-sm">
+                195 países soberanos, 45 ilhas e territórios e os 27 estados do Brasil.
+              </p>
+            </div>
+
+            {/* SELETOR DE ESCOPO */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                { id: 'world', title: 'Países do Mundo', sub: 'Estados soberanos · 195 ONU', icon: Globe, activeCls: 'bg-sky-500/15 border-sky-500 text-white', iconCls: 'bg-sky-500 text-slate-950' },
+                { id: 'islands', title: 'Ilhas e Territórios', sub: 'Caribe, Pacífico · 45 ilhas', icon: Compass, activeCls: 'bg-cyan-500/15 border-cyan-500 text-white', iconCls: 'bg-cyan-400 text-slate-950' },
+                { id: 'all-world', title: 'Mundo Completo', sub: 'Países + Ilhas · 240 total', icon: Sparkles, activeCls: 'bg-indigo-500/15 border-indigo-500 text-white', iconCls: 'bg-indigo-500 text-white' },
+                { id: 'brazil', title: 'Estados do Brasil', sub: '26 Estados + DF · 27 UFs', icon: Map, activeCls: 'bg-emerald-500/15 border-emerald-500 text-white', iconCls: 'bg-emerald-500 text-slate-950' },
+              ].map((item) => {
+                const Icon = item.icon;
+                const active = scope === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => handleSwitchScope(item.id)}
+                    className={`min-h-[88px] p-4 rounded-2xl border text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-2.5 ${
+                      active
+                        ? `${item.activeCls} shadow-lg`
+                        : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:bg-slate-900'
+                    }`}
+                  >
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${active ? item.iconCls : 'bg-slate-800 text-slate-400'}`}>
+                      <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                    </div>
+                    <div>
+                      <div className="font-bold text-sm leading-tight text-white">{item.title}</div>
+                      <div className="text-xs text-slate-400 mt-0.5 tabular-nums">{item.sub}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* PAINEL DE CONFIGURAÇÃO DO DESAFIO */}
+            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 mb-2.5">
+                  <Compass className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>O que você quer descobrir?</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      id: 'country' as ChallengeType,
+                      icon: Flag,
+                      color: 'text-sky-400',
+                      activeCls: 'bg-sky-600/20 border-sky-500 text-white',
+                      mult: '1.0x',
+                      title: scope === 'brazil' ? 'Nome do Estado' : scope === 'islands' ? 'Nome da Ilha / Território' : 'Nome do País / Ilha',
+                      desc: 'Veja a bandeira e escolha o nome'
+                    },
+                    {
+                      id: 'pick-flag' as ChallengeType,
+                      icon: Grid,
+                      color: 'text-emerald-400',
+                      activeCls: 'bg-emerald-600/20 border-emerald-500 text-white',
+                      mult: '1.2x',
+                      title: 'Escolher a Bandeira',
+                      desc: 'Leia a ficha e toque na bandeira'
+                    },
+                    {
+                      id: 'capital' as ChallengeType,
+                      icon: MapPin,
+                      color: 'text-purple-400',
+                      activeCls: 'bg-purple-600/20 border-purple-500 text-white',
+                      mult: '1.5x',
+                      title: scope === 'brazil' ? 'Capital da UF' : 'Capital',
+                      desc: 'Adivinhe a capital pela bandeira'
+                    },
+                  ].map((opt) => {
+                    const Icon = opt.icon;
+                    return (
+                      <button
+                        key={opt.id}
+                        onClick={() => {
+                          sounds.playClick();
+                          haptics.impactLight();
+                          setChallengeType(opt.id);
+                        }}
+                        className={`min-h-[60px] p-3.5 rounded-xl border text-left transition-all active:scale-[0.98] flex items-center justify-between gap-3 ${
+                          challengeType === opt.id
+                            ? opt.activeCls
+                            : 'bg-slate-800/50 border-slate-700/70 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Icon className={`w-5 h-5 ${opt.color} shrink-0`} />
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm truncate">{opt.title}</div>
+                            <div className="text-xs text-slate-400 truncate">{opt.desc}</div>
+                          </div>
+                        </div>
+                        <span className="text-xs font-mono font-semibold text-slate-300 shrink-0 tabular-nums">
+                          {opt.mult}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4 border-t border-slate-800/80">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 mb-2">
+                    <Filter className="w-3.5 h-3.5 text-sky-400" />
+                    <span className="tabular-nums">Região ({filteredPool.length} bandeiras)</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableRegions.map((reg) => (
+                      <button
+                        key={reg}
+                        onClick={() => {
+                          sounds.playClick();
+                          haptics.impactLight();
+                          setRegionFilter(reg);
+                        }}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          regionFilter === reg
+                            ? scope === 'brazil'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-sky-600 text-white'
+                            : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {reg}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 mb-2">
+                      <Gauge className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Dificuldade e Treino</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { val: 0, label: 'Todas' },
+                        { val: 1, label: 'Fácil' },
+                        { val: 2, label: 'Médio' },
+                        { val: 3, label: 'Difícil' },
+                      ].map((lvl) => (
+                        <button
+                          key={lvl.val}
+                          onClick={() => {
+                            sounds.playClick();
+                            haptics.impactLight();
+                            setDifficultyFilter(lvl.val);
+                          }}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                            difficultyFilter === lvl.val
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {lvl.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      sounds.playClick();
+                      haptics.impactLight();
+                      setOnlyUnmastered((v) => !v);
+                    }}
+                    disabled={unmasteredInPool.length < 4}
+                    className={`w-full min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between transition-colors ${
+                      unmasteredInPool.length < 4
+                        ? 'bg-slate-900/40 border-slate-800 text-slate-500 cursor-not-allowed'
+                        : onlyUnmastered
+                          ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                          : 'bg-slate-800/50 border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 tabular-nums">
+                      <Target className="w-4 h-4 shrink-0" />
+                      Treinar apenas pendentes ({unmasteredInPool.length})
+                    </span>
+                    <span className="font-mono text-xs">
+                      {onlyUnmastered && unmasteredInPool.length >= 4 ? 'Ativo' : 'Desligado'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* MODOS DE JOGO */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {[
+                { id: 'classic' as GameMode, title: 'Modo Clássico', desc: '10 rodadas com ficha completa.', icon: Play, iconCls: 'bg-sky-500/15 text-sky-400', hover: 'hover:border-sky-500/60', arrow: 'text-sky-400' },
+                { id: 'blitz' as GameMode, title: 'Contra o Relógio', desc: '60s na adrenalina (+4s a cada 3x).', icon: Zap, iconCls: 'bg-amber-500/15 text-amber-400', hover: 'hover:border-amber-500/60', arrow: 'text-amber-400' },
+                { id: 'sudden' as GameMode, title: 'Morte Súbita', desc: 'Um único erro encerra a partida.', icon: Heart, iconCls: 'bg-rose-500/15 text-rose-400', hover: 'hover:border-rose-500/60', arrow: 'text-rose-400' },
+              ].map((m) => {
+                const Icon = m.icon;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => startGame(m.id)}
+                    className={`min-h-[84px] p-5 rounded-2xl bg-slate-900/80 border border-slate-800 ${m.hover} text-left transition-all active:scale-[0.98] shadow-lg flex md:flex-col items-center md:items-start justify-between gap-4`}
+                  >
+                    <div className="flex items-center md:block gap-3.5">
+                      <div className={`w-11 h-11 rounded-xl ${m.iconCls} flex items-center justify-center md:mb-3 shrink-0`}>
+                        <Icon className="w-5 h-5 fill-current" />
+                      </div>
+                      <div>
+                        <h2 className="text-base sm:text-lg font-bold text-white">{m.title}</h2>
+                        <p className="text-xs sm:text-sm text-slate-400 mt-0.5">{m.desc}</p>
+                      </div>
+                    </div>
+                    <ArrowRight className={`w-5 h-5 ${m.arrow} shrink-0 md:mt-1`} />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {view === 'playing' && currentQuestion && (
+          <div className="space-y-4 sm:space-y-5 max-w-2xl mx-auto w-full">
+            <div className="flex items-center justify-between bg-slate-900/85 border border-slate-800 rounded-2xl px-4 py-3">
+              <div className="flex items-center gap-3 sm:gap-4">
+                {mode === 'blitz' ? (
+                  <div className={`flex items-center gap-1.5 font-mono font-bold text-lg tabular-nums ${timeLeft <= 10 ? 'text-rose-400' : 'text-amber-400'}`}>
+                    <Clock className="w-5 h-5" />
+                    <span>{timeLeft}s</span>
+                  </div>
+                ) : (
+                  <div className="text-sm font-semibold text-slate-300 tabular-nums">
+                    Rodada <span className="text-white font-bold">{currentIndex + 1}</span>
+                    {mode === 'classic' && <span className="text-slate-500"> / {questions.length}</span>}
+                  </div>
+                )}
+
+                <div className="h-4 w-px bg-slate-800" />
+
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-orange-400 tabular-nums">
+                  <Flame className={`w-4 h-4 ${streak > 0 ? 'fill-current' : ''}`} />
+                  <span>{streak}x</span>
+                </div>
+
+                {selectedIso && lastAnswerCorrect && lastEarnedRound > 0 && (
+                  <span className="text-xs font-mono font-bold text-emerald-400 animate-fadeIn tabular-nums">
+                    +{lastEarnedRound} pts
+                  </span>
+                )}
+              </div>
+
+              <div className="text-right tabular-nums">
+                <span className="text-xs text-slate-400 block">Pontos</span>
+                <span className="font-mono font-bold text-lg text-sky-400">
+                  {score.toLocaleString('pt-BR')}
+                </span>
+              </div>
+            </div>
+
+            {challengeType === 'pick-flag' ? (
+              <>
+                <div className="bg-slate-900/75 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-4">
+                  <div className="text-center space-y-1">
+                    <span className="text-xs font-semibold text-emerald-400 block">
+                      Selecione a bandeira correspondente a:
+                    </span>
+                    <div className="flex items-baseline justify-center gap-2.5 flex-wrap">
+                      <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                        {currentQuestion.name}
+                      </h2>
+                      <span className={`text-xs font-semibold ${getDifficultyLabel(currentQuestion.difficulty).color}`}>
+                        · {getDifficultyLabel(currentQuestion.difficulty).text}
+                      </span>
+                    </div>
+                  </div>
+
+                  <KnowledgeCard item={currentQuestion} scope={scope} compactMode={true} />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                  {options.map((opt) => {
+                    const isSelected = selectedIso === opt.iso;
+                    const isCorrect = opt.iso === currentQuestion.iso;
+                    const revealed = selectedIso !== null;
+
+                    let cardStyle =
+                      'bg-slate-900/90 border-slate-800 hover:border-emerald-500/60 hover:bg-slate-800/90 active:scale-[0.98]';
+                    if (revealed) {
+                      if (isCorrect) cardStyle = 'bg-emerald-500/15 border-emerald-500 shadow-lg shadow-emerald-500/15';
+                      else if (isSelected) cardStyle = 'bg-rose-500/15 border-rose-500';
+                      else cardStyle = 'bg-slate-900/40 border-slate-800/50 opacity-50';
+                    }
+
+                    return (
+                      <button
+                        key={opt.iso}
+                        disabled={revealed}
+                        onClick={() => handleAnswer(opt)}
+                        className={`relative p-3 sm:p-4 rounded-2xl border transition-all flex flex-col items-center justify-center ${cardStyle}`}
+                      >
+                        <div className="w-full h-24 sm:h-32 flex items-center justify-center">
+                          <FlagDisplay item={opt} />
+                        </div>
+
+                        {revealed && (
+                          <div className="mt-2.5 w-full flex items-center justify-between gap-1.5 pt-2 border-t border-slate-700/60 text-left">
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-slate-100 block truncate">{opt.name}</span>
+                              <span className="text-xs text-slate-400 block truncate">{opt.capital}</span>
+                            </div>
+                            {isCorrect && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                            {isSelected && !isCorrect && <XCircle className="w-4 h-4 text-rose-400 shrink-0" />}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="bg-slate-900/75 border border-slate-800 rounded-3xl p-5 sm:p-8 flex flex-col items-center justify-center min-h-[230px] sm:min-h-[270px]">
+                  <span className="text-xs sm:text-sm font-semibold text-slate-300 text-center mb-4">
+                    {challengeType === 'capital'
+                      ? 'Qual é a capital do local desta bandeira?'
+                      : scope === 'brazil'
+                        ? 'A qual estado brasileiro pertence esta bandeira?'
+                        : scope === 'islands'
+                          ? 'A qual ilha ou território pertence esta bandeira?'
+                          : 'A qual país ou território pertence esta bandeira?'}
+                  </span>
+
+                  <div className="w-60 h-40 sm:w-72 sm:h-48 flex items-center justify-center">
+                    <FlagDisplay item={currentQuestion} />
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400">
+                    <span>
+                      {scope === 'brazil' ? 'Região' : 'Continente'}:{' '}
+                      <strong className="text-slate-200">{currentQuestion.continent}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className={`font-semibold ${getDifficultyLabel(currentQuestion.difficulty).color}`}>
+                      {getDifficultyLabel(currentQuestion.difficulty).text}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {options.map((opt) => {
+                    const isSelected = selectedIso === opt.iso;
+                    const isCorrect = opt.iso === currentQuestion.iso;
+                    const revealed = selectedIso !== null;
+
+                    let btnStyle =
+                      'bg-slate-900/90 border-slate-800 hover:border-sky-500/50 hover:bg-slate-800/90 active:scale-[0.98] text-slate-100';
+                    if (revealed) {
+                      if (isCorrect) btnStyle = 'bg-emerald-500/20 border-emerald-500 text-emerald-200 shadow-lg shadow-emerald-500/10';
+                      else if (isSelected) btnStyle = 'bg-rose-500/20 border-rose-500 text-rose-200';
+                      else btnStyle = 'bg-slate-900/40 border-slate-800/50 text-slate-500 opacity-60';
+                    }
+
+                    return (
+                      <button
+                        key={opt.iso}
+                        disabled={revealed}
+                        onClick={() => handleAnswer(opt)}
+                        className={`min-h-[60px] p-4 rounded-2xl border text-left font-semibold transition-all flex items-center justify-between gap-2 ${btnStyle}`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-base leading-snug">
+                            {challengeType === 'capital' ? opt.capital : opt.name}
+                          </div>
+                          {revealed && (
+                            <div className="text-xs font-normal opacity-85 mt-0.5 truncate">
+                              {challengeType === 'capital'
+                                ? `${opt.name} · ${opt.continent}`
+                                : `Capital: ${opt.capital} · Pop.: ${opt.population}`}
+                            </div>
+                          )}
+                        </div>
+                        {revealed && isCorrect && <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />}
+                        {revealed && isSelected && !isCorrect && <XCircle className="w-5 h-5 text-rose-400 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {selectedIso && (
+              <KnowledgeCard
+                item={currentQuestion}
+                scope={scope}
+                showNextButton={mode !== 'blitz'}
+                autoAdvancePaused={autoAdvancePaused}
+                onTogglePause={() => setAutoAdvancePaused((prev) => !prev)}
+                onNext={advanceToNextQuestion}
+              />
+            )}
+          </div>
+        )}
+
+        {view === 'gameover' && (
+          <div className="max-w-md mx-auto w-full bg-slate-900/90 border border-slate-800 rounded-3xl p-6 sm:p-8 text-center space-y-6 shadow-2xl animate-fadeIn">
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 mx-auto flex items-center justify-center shadow-lg shadow-amber-500/20">
+              <Award className="w-9 h-9 text-slate-950" />
+            </div>
+
+            <div>
+              <h2 className="text-2xl font-extrabold text-white">Desafio Concluído!</h2>
+              <p className="text-slate-400 text-sm mt-1">
+                {getChallengeLabel()} · {mode === 'blitz' ? 'Blitz 60s' : mode === 'sudden' ? 'Morte Súbita' : 'Clássico'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 py-4 border-y border-slate-800/80 tabular-nums">
+              <div>
+                <div className="text-xs text-slate-400">Pontuação</div>
+                <div className="text-xl font-extrabold text-sky-400 mt-0.5 font-mono">
+                  {score.toLocaleString('pt-BR')}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-400">Acertos</div>
+                <div className="text-xl font-extrabold text-emerald-400 mt-0.5 font-mono">
+                  {correctCount}/{answeredCount}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-400">Combo</div>
+                <div className="text-xl font-extrabold text-orange-400 mt-0.5 font-mono">
+                  {bestStreak}x
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3 pt-1">
+              <button
+                onClick={() => startGame(mode)}
+                className="flex-1 min-h-[52px] py-3.5 px-5 rounded-xl bg-sky-600 hover:bg-sky-500 active:scale-[0.98] text-white font-semibold flex items-center justify-center gap-2 transition-all"
+              >
+                <RotateCcw className="w-4 h-4" /> Jogar Novamente
+              </button>
+              <button
+                onClick={() => navigateTab('progress')}
+                className="min-h-[52px] py-3.5 px-5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold transition-colors"
+              >
+                Ver Progresso
+              </button>
+            </div>
+          </div>
+        )}
+
+        {view === 'atlas' && (
+          <AtlasView
+            scope={scope}
+            onSwitchScope={handleSwitchScope}
+            activeDatabase={activeDatabase}
+            atlasItems={atlasItems}
+            availableRegions={availableRegions}
+            searchTerm={searchTerm}
+            setSearchTerm={setSearchTerm}
+            atlasRegion={atlasRegion}
+            setAtlasRegion={setAtlasRegion}
+            atlasDifficulty={atlasDifficulty}
+            setAtlasDifficulty={setAtlasDifficulty}
+            masteredSet={masteredSet}
+          />
+        )}
+
+        {view === 'progress' && (
+          <ProgressView
+            highScore={highScore}
+            progressStats={progressStats}
+            achievements={achievements}
+            matchHistory={matchHistory}
+            onResetAll={resetAllProgress}
+            onErrorFeedback={() => haptics.error()}
+          />
+        )}
+      </main>
+
+      {/* BOTTOM TAB BAR FIXA APENAS NO MOBILE */}
+      {showBottomNav && (
+        <nav
+          aria-label="Navegação principal"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-slate-900/90 backdrop-blur-lg border-t border-slate-800/90 safe-bottom"
+        >
+          <div className="max-w-lg mx-auto grid grid-cols-3 h-14">
+            <button
+              onClick={() => navigateTab('menu')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                view === 'menu' || view === 'gameover' ? 'text-sky-400' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Play className={`w-5 h-5 ${view === 'menu' || view === 'gameover' ? 'fill-current' : ''}`} />
+              <span>Jogar</span>
+            </button>
+
+            <button
+              onClick={() => navigateTab('atlas')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                view === 'atlas' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BookOpen className="w-5 h-5" />
+              <span>Atlas</span>
+            </button>
+
+            <button
+              onClick={() => navigateTab('progress')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+                view === 'progress' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BarChart3 className="w-5 h-5" />
+              <span>Progresso</span>
+            </button>
+          </div>
+        </nav>
+      )}
+    </div>
+  );
+}
