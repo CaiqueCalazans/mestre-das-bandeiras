@@ -18,7 +18,9 @@ export default function FlagDisplay({ item, className = 'w-full h-full' }: FlagD
 
   // Estados do Brasil: bandeiras reais do acervo do Caique (public/estados).
   // Países/ilhas: SVG oficial do FlagCDN.
-  const officialSvgUrl = item.isBrazilState
+  const officialSvgUrl = item.imageUrl
+    ? item.imageUrl
+    : item.isBrazilState
     ? `${import.meta.env.BASE_URL}estados/${item.iso.toLowerCase()}.png`
     : `https://flagcdn.com/${item.iso.toLowerCase()}.svg`;
 

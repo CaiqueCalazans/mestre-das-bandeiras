@@ -12,6 +12,8 @@ export interface FlagItem {
   difficulty: 1 | 2 | 3;
   fact: string;
   isBrazilState?: boolean;
+  imageUrl?: string;
+  collectionLabel?: string;
 }
 
 export const COUNTRIES_DB: FlagItem[] = [

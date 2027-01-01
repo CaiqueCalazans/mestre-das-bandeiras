@@ -46,6 +46,9 @@ interface SavedGame {
   startedAt: number;
 }
 const SAVED_GAME_KEY = 'mdb_partida_salva_v1';
+const ASSETS_CDN = 'https://cdn.jsdelivr.net/gh/CaiqueCalazans/mestre-bandeiras-assets@main/';
+interface CollectionItem { id: string; nome: string; colecao: string; arquivo: string }
+interface Collection { id: string; nome: string; total: number; itens: CollectionItem[] }
 function loadSavedGame(): SavedGame | null {
   try {
     const raw = localStorage.getItem(SAVED_GAME_KEY);
@@ -104,6 +107,18 @@ export default function App() {
   const [champion, setChampion] = useState<boolean>(false);
   const [elapsedSecs, setElapsedSecs] = useState<number>(0);
   const [savedGame, setSavedGame] = useState<SavedGame | null>(() => loadSavedGame());
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const isCollectionScope = scope.startsWith('col:');
+  const activeCollection = isCollectionScope
+    ? collections.find((c) => c.id === scope.slice(4))
+    : undefined;
+
+  useEffect(() => {
+    fetch(`${ASSETS_CDN}colecoes.json`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((data) => setCollections(data.colecoes ?? []))
+      .catch(() => setCollections([]));
+  }, []);
   const startedAtRef = useRef<number>(Date.now());
 
   const slotHistoryRef = useRef<number[]>([]);
@@ -133,13 +148,30 @@ export default function App() {
   };
 
   const activeDatabase = useMemo<FlagItem[]>(() => {
+    if (scope.startsWith('col:')) {
+      const col = collections.find((c) => c.id === scope.slice(4));
+      if (!col) return [];
+      return col.itens.map((it) => ({
+        iso: it.id,
+        name: it.nome,
+        capital: '',
+        continent: col.nome,
+        population: '',
+        area: '',
+        difficulty: 2 as const,
+        fact: `Item da coleção ${col.nome}.`,
+        imageUrl: `${ASSETS_CDN}${it.arquivo}`,
+        collectionLabel: col.nome,
+      }));
+    }
     if (scope === 'brazil') return BRAZIL_STATES_DB;
     if (scope === 'islands') return TERRITORIES_DB;
     if (scope === 'all-world') return [...COUNTRIES_DB, ...TERRITORIES_DB];
     return COUNTRIES_DB;
-  }, [scope]);
+  }, [scope, collections]);
 
   const availableRegions = useMemo<string[]>(() => {
+    if (scope.startsWith('col:')) return ['Todas'];
     if (scope === 'brazil') return ['Todas', 'Norte', 'Nordeste', 'Centro-Oeste', 'Sudeste', 'Sul'];
     if (scope === 'islands') return ['Todas', 'Caribe & Atlântico', 'Europa & Ártico', 'Ásia', 'Oceania & Pacífico', 'Índico'];
     if (scope === 'all-world') {
@@ -314,7 +346,12 @@ export default function App() {
   const resumeSavedGame = () => {
     const saved = loadSavedGame();
     if (!saved) { setSavedGame(null); return; }
-    const db = saved.scope === 'brazil' ? BRAZIL_STATES_DB
+    const db = saved.scope.startsWith('col:')
+      ? (collections.find((c) => c.id === saved.scope.slice(4))?.itens.map((it) => ({
+          iso: it.id, name: it.nome, capital: '', continent: '', population: '', area: '',
+          difficulty: 2 as const, fact: '', imageUrl: `${ASSETS_CDN}${it.arquivo}`,
+        })) ?? [])
+      : saved.scope === 'brazil' ? BRAZIL_STATES_DB
       : saved.scope === 'islands' ? TERRITORIES_DB
       : saved.scope === 'all-world' ? [...COUNTRIES_DB, ...TERRITORIES_DB]
       : COUNTRIES_DB;
@@ -454,7 +491,7 @@ export default function App() {
           >
             <EarthGlobeLogo className="w-8 h-8 group-hover:rotate-12 transition-transform duration-300" />
             <span className="font-display font-bold text-base sm:text-lg tracking-tight text-white">
-              Mestre das Bandeiras
+              Mestre das Bandeiras e Brasões
             </span>
           </button>
 
@@ -532,7 +569,7 @@ export default function App() {
                 Escolha seu Desafio
               </h1>
               <p className="text-slate-400 text-sm">
-                195 países soberanos, 45 ilhas e territórios e os 27 estados do Brasil.
+                195 países, 45 ilhas, 27 estados do Brasil e 606 brasões e bandeiras em 27 coleções.
               </p>
             </div>
 
@@ -568,6 +605,32 @@ export default function App() {
               })}
             </div>
 
+            {/* COLEÇÕES DE BRASÕES */}
+            {collections.length > 0 && (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 mb-2.5">
+                  <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Coleções de brasões e bandeiras</span>
+                </div>
+                <select
+                  value={isCollectionScope ? scope : ''}
+                  onChange={(e) => { if (e.target.value) { handleSwitchScope(e.target.value); if (challengeType === 'capital') setChallengeType('country'); } }}
+                  className="w-full min-h-[48px] rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 py-3 text-sm font-semibold text-white focus:outline-none focus:border-amber-500"
+                  aria-label="Escolher coleção de brasões"
+                >
+                  <option value="">Escolha uma coleção…</option>
+                  {collections.map((c) => (
+                    <option key={c.id} value={`col:${c.id}`}>{c.nome} · {c.total} itens</option>
+                  ))}
+                </select>
+                {activeCollection && (
+                  <p className="mt-2 text-xs text-amber-300 tabular-nums">
+                    Coleção ativa: {activeCollection.nome} — baralho completo de {activeCollection.total} itens, sem repetição.
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* PAINEL DE CONFIGURAÇÃO DO DESAFIO */}
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5">
               <div>
@@ -583,8 +646,8 @@ export default function App() {
                       color: 'text-sky-400',
                       activeCls: 'bg-sky-600/20 border-sky-500 text-white',
                       mult: '1.0x',
-                      title: scope === 'brazil' ? 'Nome do Estado' : scope === 'islands' ? 'Nome da Ilha / Território' : 'Nome do País / Ilha',
-                      desc: 'Veja a bandeira e escolha o nome'
+                      title: isCollectionScope ? 'Nome do Item' : scope === 'brazil' ? 'Nome do Estado' : scope === 'islands' ? 'Nome da Ilha / Território' : 'Nome do País / Ilha',
+                      desc: isCollectionScope ? 'Veja o brasão e escolha o nome' : 'Veja a bandeira e escolha o nome'
                     },
                     {
                       id: 'pick-flag' as ChallengeType,
@@ -592,8 +655,8 @@ export default function App() {
                       color: 'text-emerald-400',
                       activeCls: 'bg-emerald-600/20 border-emerald-500 text-white',
                       mult: '1.2x',
-                      title: 'Escolher a Bandeira',
-                      desc: 'Leia a ficha e toque na bandeira'
+                      title: isCollectionScope ? 'Escolher o Brasão' : 'Escolher a Bandeira',
+                      desc: isCollectionScope ? 'Leia o nome e toque no brasão' : 'Leia a ficha e toque na bandeira'
                     },
                     {
                       id: 'capital' as ChallengeType,
@@ -604,7 +667,7 @@ export default function App() {
                       title: scope === 'brazil' ? 'Capital da UF' : 'Capital',
                       desc: 'Adivinhe a capital pela bandeira'
                     },
-                  ].map((opt) => {
+                  ].filter((opt) => !(isCollectionScope && opt.id === 'capital')).map((opt) => {
                     const Icon = opt.icon;
                     return (
                       <button
@@ -981,7 +1044,7 @@ export default function App() {
               <h2 className="text-2xl font-extrabold text-white">{champion ? 'VOCÊ ZEROU! 🏆' : 'Desafio Concluído!'}</h2>
               {champion && (
                 <p className="text-amber-300 text-sm font-semibold mt-1">
-                  Parabéns, Mestre das Bandeiras! Você completou todas as {questions.length} bandeiras
+                  Parabéns, Mestre das Bandeiras e Brasões! Você completou todos os {questions.length} itens
                   {answeredCount > 0 ? ` com ${Math.round((correctCount / answeredCount) * 100)}% de precisão` : ''}
                   {elapsedSecs > 0 ? ` em ${Math.floor(elapsedSecs / 60)}min ${String(elapsedSecs % 60).padStart(2, '0')}s` : ''}!
                 </p>
