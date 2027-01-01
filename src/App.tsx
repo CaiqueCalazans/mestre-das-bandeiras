@@ -674,8 +674,8 @@ export default function App() {
                       color: 'text-sky-400',
                       activeCls: 'bg-sky-600/20 border-sky-500 text-white',
                       mult: '1.0x',
-                      title: isCollectionScope && hasClassicPack ? 'Nome do Item' : isCollectionScope ? 'Nome do Item' : selectedPacks.has('brazil') && selectedPacks.size === 1 ? 'Nome do Estado' : 'Nome do País / Ilha',
-                      desc: isCollectionScope ? 'Veja a imagem e escolha o nome' : 'Veja a bandeira e escolha o nome'
+                      title: isCollectionScope ? 'Nome da Bandeira/Brasão' : selectedPacks.has('brazil') && selectedPacks.size === 1 ? 'Nome do Estado' : 'Nome da Bandeira/Brasão',
+                      desc: isCollectionScope ? 'Veja a imagem e escolha o nome' : 'Veja a bandeira ou o brasão e escolha o nome'
                     },
                     {
                       id: 'pick-flag' as ChallengeType,
