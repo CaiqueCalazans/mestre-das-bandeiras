@@ -31,6 +31,31 @@ type ViewType = 'menu' | 'playing' | 'gameover' | 'atlas' | 'progress';
 type GameMode = 'classic' | 'blitz' | 'sudden';
 type ChallengeType = 'country' | 'pick-flag' | 'capital';
 
+interface SavedGame {
+  scope: string;
+  mode: GameMode;
+  challengeType: ChallengeType;
+  questionIsos: string[];
+  nextIndex: number;
+  score: number;
+  streak: number;
+  bestStreak: number;
+  correctCount: number;
+  answeredCount: number;
+  timeLeft: number;
+  startedAt: number;
+}
+const SAVED_GAME_KEY = 'mdb_partida_salva_v1';
+function loadSavedGame(): SavedGame | null {
+  try {
+    const raw = localStorage.getItem(SAVED_GAME_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedGame;
+    if (!parsed.questionIsos?.length || parsed.nextIndex >= parsed.questionIsos.length) return null;
+    return parsed;
+  } catch { return null; }
+}
+
 export default function App() {
   const [view, setView] = useState<ViewType>('menu');
   const [scope, setScope] = useState<string>('world');
@@ -76,6 +101,10 @@ export default function App() {
   const [correctCount, setCorrectCount] = useState<number>(0);
   const [answeredCount, setAnsweredCount] = useState<number>(0);
   const [timeLeft, setTimeLeft] = useState<number>(60);
+  const [champion, setChampion] = useState<boolean>(false);
+  const [elapsedSecs, setElapsedSecs] = useState<number>(0);
+  const [savedGame, setSavedGame] = useState<SavedGame | null>(() => loadSavedGame());
+  const startedAtRef = useRef<number>(Date.now());
 
   const slotHistoryRef = useRef<number[]>([]);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -160,7 +189,7 @@ export default function App() {
     const pool = onlyUnmastered && unmasteredInPool.length >= 4 ? unmasteredInPool : basePool;
 
     const shuffledDeck = fisherYatesShuffle(pool);
-    const gameQuestions = selectedMode === 'classic' ? shuffledDeck.slice(0, 10) : shuffledDeck;
+    const gameQuestions = shuffledDeck; // baralho completo do escopo, sem limite de rodadas
 
     slotHistoryRef.current = [];
     hasSavedMatchRef.current = false;
@@ -180,12 +209,19 @@ export default function App() {
     setCorrectCount(0);
     setAnsweredCount(0);
     setTimeLeft(60);
+    setChampion(false);
+    setElapsedSecs(0);
+    startedAtRef.current = Date.now();
     setView('playing');
   };
 
   const finishGame = useCallback(
-    (finalScore: number) => {
+    (finalScore: number, zerou: boolean = false) => {
       clearAdvanceTimer();
+      setChampion(zerou);
+      setElapsedSecs(Math.max(0, Math.round((Date.now() - startedAtRef.current) / 1000)));
+      try { localStorage.removeItem(SAVED_GAME_KEY); } catch { /* ignora */ }
+      setSavedGame(null);
       sounds.playVictory();
       haptics.victory();
 
@@ -223,22 +259,7 @@ export default function App() {
     const pool = filteredPool.length >= 4 ? filteredPool : activeDatabase;
 
     if (nextIdx >= questions.length) {
-      if (mode === 'blitz') {
-        const lastShownIso = currentItem.iso;
-        const reshuffled = fisherYatesShuffle(pool);
-        if (reshuffled.length > 1 && reshuffled[0].iso === lastShownIso) {
-          const swapIdx = 1 + Math.floor(Math.random() * (reshuffled.length - 1));
-          [reshuffled[0], reshuffled[swapIdx]] = [reshuffled[swapIdx], reshuffled[0]];
-        }
-        setQuestions(reshuffled);
-        setCurrentIndex(0);
-        setOptions(generateOptions(reshuffled[0], pool, activeDatabase, slotHistoryRef));
-        setSelectedIso(null);
-        setLastAnswerCorrect(null);
-        setAutoAdvancePaused(false);
-      } else {
-        finishGame(score);
-      }
+      finishGame(score, true);
     } else {
       setCurrentIndex(nextIdx);
       setOptions(generateOptions(questions[nextIdx], pool, activeDatabase, slotHistoryRef));
@@ -274,6 +295,68 @@ export default function App() {
     }, delay);
     return () => clearAdvanceTimer();
   }, [view, selectedIso, autoAdvancePaused, mode, advanceToNextQuestion]);
+
+  // Salva a partida para continuar depois (baralhos longos)
+  useEffect(() => {
+    if (view !== 'playing' || questions.length === 0) return;
+    const nextIndex = selectedIso ? currentIndex + 1 : currentIndex;
+    if (nextIndex >= questions.length) return;
+    const snapshot: SavedGame = {
+      scope, mode, challengeType,
+      questionIsos: questions.map((q) => q.iso),
+      nextIndex, score, streak, bestStreak, correctCount, answeredCount,
+      timeLeft, startedAt: startedAtRef.current,
+    };
+    try { localStorage.setItem(SAVED_GAME_KEY, JSON.stringify(snapshot)); } catch { /* ignora */ }
+    setSavedGame(snapshot);
+  }, [view, questions, currentIndex, selectedIso, score, streak, bestStreak, correctCount, answeredCount, timeLeft, scope, mode, challengeType]);
+
+  const resumeSavedGame = () => {
+    const saved = loadSavedGame();
+    if (!saved) { setSavedGame(null); return; }
+    const db = saved.scope === 'brazil' ? BRAZIL_STATES_DB
+      : saved.scope === 'islands' ? TERRITORIES_DB
+      : saved.scope === 'all-world' ? [...COUNTRIES_DB, ...TERRITORIES_DB]
+      : COUNTRIES_DB;
+    const byIso: Record<string, FlagItem> = {};
+    db.forEach((item) => { byIso[item.iso] = item; });
+    const restored = saved.questionIsos.map((iso) => byIso[iso]).filter(Boolean) as FlagItem[];
+    if (restored.length !== saved.questionIsos.length || !restored[saved.nextIndex]) {
+      try { localStorage.removeItem(SAVED_GAME_KEY); } catch { /* ignora */ }
+      setSavedGame(null);
+      return;
+    }
+    sounds.playClick();
+    haptics.impactLight();
+    clearAdvanceTimer();
+    slotHistoryRef.current = [];
+    hasSavedMatchRef.current = false;
+    matchStatsRef.current = { score: saved.score, correctCount: saved.correctCount, answeredCount: saved.answeredCount, bestStreak: saved.bestStreak };
+    setScope(saved.scope);
+    setMode(saved.mode);
+    setChallengeType(saved.challengeType);
+    setQuestions(restored);
+    setCurrentIndex(saved.nextIndex);
+    setOptions(generateOptions(restored[saved.nextIndex], db, db, slotHistoryRef));
+    setSelectedIso(null);
+    setLastAnswerCorrect(null);
+    setLastEarnedRound(0);
+    setAutoAdvancePaused(false);
+    setScore(saved.score);
+    setStreak(saved.streak);
+    setBestStreak(saved.bestStreak);
+    setCorrectCount(saved.correctCount);
+    setAnsweredCount(saved.answeredCount);
+    setTimeLeft(saved.timeLeft);
+    setChampion(false);
+    startedAtRef.current = saved.startedAt;
+    setView('playing');
+  };
+
+  const discardSavedGame = () => {
+    try { localStorage.removeItem(SAVED_GAME_KEY); } catch { /* ignora */ }
+    setSavedGame(null);
+  };
 
   const handleAnswer = (chosenItem: FlagItem) => {
     if (selectedIso) return;
@@ -641,12 +724,29 @@ export default function App() {
               </div>
             </div>
 
+            {savedGame && (
+              <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-3">
+                <div className="flex-1 text-center sm:text-left">
+                  <div className="font-bold text-amber-300">Partida em andamento</div>
+                  <div className="text-xs text-slate-300 tabular-nums">
+                    {savedGame.answeredCount} de {savedGame.questionIsos.length} respondidas · {savedGame.score.toLocaleString('pt-BR')} pts
+                  </div>
+                </div>
+                <button onClick={resumeSavedGame} className="min-h-[48px] px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-bold flex items-center gap-2 transition-all">
+                  <Play className="w-4 h-4 fill-current" /> Continuar partida
+                </button>
+                <button onClick={discardSavedGame} className="min-h-[48px] px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition-colors">
+                  Descartar
+                </button>
+              </div>
+            )}
+
             {/* MODOS DE JOGO */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               {[
-                { id: 'classic' as GameMode, title: 'Modo Clássico', desc: '10 rodadas com ficha completa.', icon: Play, iconCls: 'bg-sky-500/15 text-sky-400', hover: 'hover:border-sky-500/60', arrow: 'text-sky-400' },
-                { id: 'blitz' as GameMode, title: 'Contra o Relógio', desc: '60s na adrenalina (+4s a cada 3x).', icon: Zap, iconCls: 'bg-amber-500/15 text-amber-400', hover: 'hover:border-amber-500/60', arrow: 'text-amber-400' },
-                { id: 'sudden' as GameMode, title: 'Morte Súbita', desc: 'Um único erro encerra a partida.', icon: Heart, iconCls: 'bg-rose-500/15 text-rose-400', hover: 'hover:border-rose-500/60', arrow: 'text-rose-400' },
+                { id: 'classic' as GameMode, title: 'Modo Clássico', desc: 'Baralho completo do escopo, até zerar.', icon: Play, iconCls: 'bg-sky-500/15 text-sky-400', hover: 'hover:border-sky-500/60', arrow: 'text-sky-400' },
+                { id: 'blitz' as GameMode, title: 'Contra o Relógio', desc: '60s na adrenalina (+4s a cada 3x). Zere antes do tempo!', icon: Zap, iconCls: 'bg-amber-500/15 text-amber-400', hover: 'hover:border-amber-500/60', arrow: 'text-amber-400' },
+                { id: 'sudden' as GameMode, title: 'Morte Súbita', desc: 'Um erro encerra. Sobreviva ao baralho inteiro!', icon: Heart, iconCls: 'bg-rose-500/15 text-rose-400', hover: 'hover:border-rose-500/60', arrow: 'text-rose-400' },
               ].map((m) => {
                 const Icon = m.icon;
                 return (
@@ -684,7 +784,7 @@ export default function App() {
                 ) : (
                   <div className="text-sm font-semibold text-slate-300 tabular-nums">
                     Rodada <span className="text-white font-bold">{currentIndex + 1}</span>
-                    {mode === 'classic' && <span className="text-slate-500"> / {questions.length}</span>}
+                    <span className="text-slate-500"> / {questions.length}</span>
                   </div>
                 )}
 
@@ -708,6 +808,13 @@ export default function App() {
                   {score.toLocaleString('pt-BR')}
                 </span>
               </div>
+            </div>
+
+            <div className="h-2 rounded-full bg-slate-800 overflow-hidden" aria-label={`Progresso ${answeredCount} de ${questions.length}`}>
+              <div
+                className="h-full bg-gradient-to-r from-sky-500 to-emerald-400 transition-all duration-500"
+                style={{ width: `${questions.length ? Math.round((answeredCount / questions.length) * 100) : 0}%` }}
+              />
             </div>
 
             {challengeType === 'pick-flag' ? (
@@ -860,8 +967,25 @@ export default function App() {
               <Award className="w-9 h-9 text-slate-950" />
             </div>
 
+            {champion && (
+              <div className="relative -mt-2 mb-1" aria-hidden="true">
+                <div className="flex justify-center gap-1.5 text-xl">
+                  {['🎉','🏆','🎊','⭐','🎉','🏆','🎊'].map((e, i) => (
+                    <span key={i} className="animate-bounce" style={{ animationDelay: `${i * 0.12}s` }}>{e}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
-              <h2 className="text-2xl font-extrabold text-white">Desafio Concluído!</h2>
+              <h2 className="text-2xl font-extrabold text-white">{champion ? 'VOCÊ ZEROU! 🏆' : 'Desafio Concluído!'}</h2>
+              {champion && (
+                <p className="text-amber-300 text-sm font-semibold mt-1">
+                  Parabéns, Mestre das Bandeiras! Você completou todas as {questions.length} bandeiras
+                  {answeredCount > 0 ? ` com ${Math.round((correctCount / answeredCount) * 100)}% de precisão` : ''}
+                  {elapsedSecs > 0 ? ` em ${Math.floor(elapsedSecs / 60)}min ${String(elapsedSecs % 60).padStart(2, '0')}s` : ''}!
+                </p>
+              )}
               <p className="text-slate-400 text-sm mt-1">
                 {getChallengeLabel()} · {mode === 'blitz' ? 'Blitz 60s' : mode === 'sudden' ? 'Morte Súbita' : 'Clássico'}
               </p>
