@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { Globe } from 'lucide-react';
-import BrazilStateFlagSVG from './BrazilStateFlagSVG';
 import type { FlagItem } from '../knowledge-base/flagsDatabase';
 
 interface FlagDisplayProps {
@@ -17,15 +16,11 @@ export default function FlagDisplay({ item, className = 'w-full h-full' }: FlagD
 
   if (!item) return null;
 
-  if (item.isBrazilState) {
-    return (
-      <div className={`relative flex items-center justify-center ${className}`}>
-        <BrazilStateFlagSVG uf={item.iso} />
-      </div>
-    );
-  }
-
-  const officialSvgUrl = `https://flagcdn.com/${item.iso.toLowerCase()}.svg`;
+  // Estados do Brasil: bandeiras reais do acervo do Caique (public/estados).
+  // Países/ilhas: SVG oficial do FlagCDN.
+  const officialSvgUrl = item.isBrazilState
+    ? `${import.meta.env.BASE_URL}estados/${item.iso.toLowerCase()}.png`
+    : `https://flagcdn.com/${item.iso.toLowerCase()}.svg`;
 
   if (imgError) {
     return (
