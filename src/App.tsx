@@ -475,6 +475,7 @@ export default function App() {
   const getChallengeLabel = () => {
     if (challengeType === 'pick-flag') return 'Escolher Bandeira (1.2x)';
     if (challengeType === 'capital') return 'Modo Capitais (1.5x)';
+    if (isCollectionScope) return activeCollection?.nome ?? 'Coleção';
     if (scope === 'brazil') return 'Estados do Brasil';
     if (scope === 'islands') return 'Ilhas e Territórios';
     return 'Países do Mundo';
@@ -885,7 +886,7 @@ export default function App() {
                 <div className="bg-slate-900/75 border border-slate-800 rounded-3xl p-4 sm:p-6 space-y-4">
                   <div className="text-center space-y-1">
                     <span className="text-xs font-semibold text-emerald-400 block">
-                      Selecione a bandeira correspondente a:
+                      {isCollectionScope ? 'Selecione o brasão correspondente a:' : 'Selecione a bandeira correspondente a:'}
                     </span>
                     <div className="flex items-baseline justify-center gap-2.5 flex-wrap">
                       <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
@@ -946,7 +947,9 @@ export default function App() {
                   <span className="text-xs sm:text-sm font-semibold text-slate-300 text-center mb-4">
                     {challengeType === 'capital'
                       ? 'Qual é a capital do local desta bandeira?'
-                      : scope === 'brazil'
+                      : isCollectionScope
+                        ? 'A quem pertence este brasão?'
+                        : scope === 'brazil'
                         ? 'A qual estado brasileiro pertence esta bandeira?'
                         : scope === 'islands'
                           ? 'A qual ilha ou território pertence esta bandeira?'
@@ -959,7 +962,7 @@ export default function App() {
 
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400">
                     <span>
-                      {scope === 'brazil' ? 'Região' : 'Continente'}:{' '}
+                      {isCollectionScope ? 'Coleção' : scope === 'brazil' ? 'Região' : 'Continente'}:{' '}
                       <strong className="text-slate-200">{currentQuestion.continent}</strong>
                     </span>
                     <span aria-hidden="true">·</span>
