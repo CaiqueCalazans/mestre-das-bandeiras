@@ -62,6 +62,7 @@ function loadSavedGame(): SavedGame | null {
 export default function App() {
   const [view, setView] = useState<ViewType>('menu');
   const [scope, setScope] = useState<string>('world');
+  const [selectedPacks, setSelectedPacks] = useState<Set<string>>(() => new Set(['world']));
   const [mode, setMode] = useState<GameMode>('classic');
   const [challengeType, setChallengeType] = useState<ChallengeType>('country');
   const [regionFilter, setRegionFilter] = useState<string>('Todos');
@@ -108,10 +109,9 @@ export default function App() {
   const [elapsedSecs, setElapsedSecs] = useState<number>(0);
   const [savedGame, setSavedGame] = useState<SavedGame | null>(() => loadSavedGame());
   const [collections, setCollections] = useState<Collection[]>([]);
-  const isCollectionScope = scope.startsWith('col:');
-  const activeCollection = isCollectionScope
-    ? collections.find((c) => c.id === scope.slice(4))
-    : undefined;
+  const isCollectionScope = [...selectedPacks].some((pk) => pk.startsWith('col:'));
+  const hasClassicPack = [...selectedPacks].some((pk) => !pk.startsWith('col:'));
+  const activeCollection = undefined;
 
   useEffect(() => {
     fetch(`${ASSETS_CDN}colecoes.json`)
@@ -147,49 +147,60 @@ export default function App() {
     }
   };
 
-  const activeDatabase = useMemo<FlagItem[]>(() => {
-    if (scope.startsWith('col:')) {
-      const col = collections.find((c) => c.id === scope.slice(4));
+  const packItems = useCallback((pack: string): FlagItem[] => {
+    if (pack.startsWith('col:')) {
+      const col = collections.find((c) => c.id === pack.slice(4));
       if (!col) return [];
       return col.itens.map((it) => ({
-        iso: it.id,
-        name: it.nome,
-        capital: '',
-        continent: col.nome,
-        population: '',
-        area: '',
-        difficulty: 2 as const,
+        iso: it.id, name: it.nome, capital: '', continent: col.nome,
+        population: '', area: '', difficulty: 2 as const,
         fact: `Item da coleção ${col.nome}.`,
-        imageUrl: `${ASSETS_CDN}${it.arquivo}`,
-        collectionLabel: col.nome,
+        imageUrl: `${ASSETS_CDN}${it.arquivo}`, collectionLabel: col.nome,
       }));
     }
-    if (scope === 'brazil') return BRAZIL_STATES_DB;
-    if (scope === 'islands') return TERRITORIES_DB;
-    if (scope === 'all-world') return [...COUNTRIES_DB, ...TERRITORIES_DB];
+    if (pack === 'brazil') return BRAZIL_STATES_DB;
+    if (pack === 'islands') return TERRITORIES_DB;
     return COUNTRIES_DB;
-  }, [scope, collections]);
+  }, [collections]);
 
-  const availableRegions = useMemo<string[]>(() => {
-    if (scope.startsWith('col:')) return ['Todas'];
-    if (scope === 'brazil') return ['Todas', 'Norte', 'Nordeste', 'Centro-Oeste', 'Sudeste', 'Sul'];
-    if (scope === 'islands') return ['Todas', 'Caribe & Atlântico', 'Europa & Ártico', 'Ásia', 'Oceania & Pacífico', 'Índico'];
-    if (scope === 'all-world') {
-      return [
-        'Todos', 'América', 'Europa', 'Ásia', 'África', 'Oceania',
-        'Caribe & Atlântico', 'Europa & Ártico', 'Oceania & Pacífico', 'Índico'
-      ];
+  const activeDatabase = useMemo<FlagItem[]>(() => {
+    const seen = new Set<string>();
+    const union: FlagItem[] = [];
+    for (const pack of selectedPacks) {
+      for (const item of packItems(pack)) {
+        if (!seen.has(item.iso)) { seen.add(item.iso); union.push(item); }
+      }
     }
-    return ['Todos', 'América', 'Europa', 'Ásia', 'África', 'Oceania'];
-  }, [scope]);
+    return union;
+  }, [selectedPacks, packItems]);
 
-  const handleSwitchScope = (newScope: string) => {
+  const availableRegions = useMemo<string[]>(() => ['Todas'], []);
+
+  const applyPacks = (next: Set<string>) => {
+    if (next.size === 0) return;
+    setSelectedPacks(next);
+    setScope([...next].join('+'));
+    setRegionFilter('Todas');
+    if ([...next].some((pk) => pk.startsWith('col:')) && challengeType === 'capital') {
+      setChallengeType('country');
+    }
+  };
+  const togglePack = (pack: string) => {
     sounds.playClick();
     haptics.impactLight();
-    setScope(newScope);
-    const defaultRegion = newScope === 'brazil' || newScope === 'islands' ? 'Todas' : 'Todos';
-    setRegionFilter(defaultRegion);
-    setAtlasRegion(defaultRegion);
+    const next = new Set(selectedPacks);
+    if (next.has(pack)) {
+      if (next.size === 1) return;
+      next.delete(pack);
+    } else {
+      next.add(pack);
+    }
+    applyPacks(next);
+  };
+  const handleSwitchScope = (newScope: string) => {
+    // compat: Atlas e retomada usam um pacote por vez
+    applyPacks(new Set([newScope === 'all-world' ? 'world' : newScope]));
+    if (newScope === 'all-world') applyPacks(new Set(['world', 'islands']));
   };
 
   const filteredPool = useMemo(() => {
@@ -346,15 +357,7 @@ export default function App() {
   const resumeSavedGame = () => {
     const saved = loadSavedGame();
     if (!saved) { setSavedGame(null); return; }
-    const db = saved.scope.startsWith('col:')
-      ? (collections.find((c) => c.id === saved.scope.slice(4))?.itens.map((it) => ({
-          iso: it.id, name: it.nome, capital: '', continent: '', population: '', area: '',
-          difficulty: 2 as const, fact: '', imageUrl: `${ASSETS_CDN}${it.arquivo}`,
-        })) ?? [])
-      : saved.scope === 'brazil' ? BRAZIL_STATES_DB
-      : saved.scope === 'islands' ? TERRITORIES_DB
-      : saved.scope === 'all-world' ? [...COUNTRIES_DB, ...TERRITORIES_DB]
-      : COUNTRIES_DB;
+    const db = saved.scope.split('+').flatMap((pk) => packItems(pk === 'all-world' ? 'world' : pk));
     const byIso: Record<string, FlagItem> = {};
     db.forEach((item) => { byIso[item.iso] = item; });
     const restored = saved.questionIsos.map((iso) => byIso[iso]).filter(Boolean) as FlagItem[];
@@ -370,6 +373,7 @@ export default function App() {
     hasSavedMatchRef.current = false;
     matchStatsRef.current = { score: saved.score, correctCount: saved.correctCount, answeredCount: saved.answeredCount, bestStreak: saved.bestStreak };
     setScope(saved.scope);
+    setSelectedPacks(new Set(saved.scope.split('+')));
     setMode(saved.mode);
     setChallengeType(saved.challengeType);
     setQuestions(restored);
@@ -475,7 +479,8 @@ export default function App() {
   const getChallengeLabel = () => {
     if (challengeType === 'pick-flag') return 'Escolher Bandeira (1.2x)';
     if (challengeType === 'capital') return 'Modo Capitais (1.5x)';
-    if (isCollectionScope) return activeCollection?.nome ?? 'Coleção';
+    if (selectedPacks.size > 1) return `${selectedPacks.size} pacotes`;
+    if (isCollectionScope) return collections.find((c) => `col:${c.id}` === [...selectedPacks][0])?.nome ?? 'Coleção';
     if (scope === 'brazil') return 'Estados do Brasil';
     if (scope === 'islands') return 'Ilhas e Territórios';
     return 'Países do Mundo';
@@ -574,63 +579,85 @@ export default function App() {
               </p>
             </div>
 
-            {/* SELETOR DE ESCOPO */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              {[
-                { id: 'world', title: 'Países do Mundo', sub: 'Estados soberanos · 195 ONU', icon: Globe, activeCls: 'bg-sky-500/15 border-sky-500 text-white', iconCls: 'bg-sky-500 text-slate-950' },
-                { id: 'islands', title: 'Ilhas e Territórios', sub: 'Caribe, Pacífico · 45 ilhas', icon: Compass, activeCls: 'bg-cyan-500/15 border-cyan-500 text-white', iconCls: 'bg-cyan-400 text-slate-950' },
-                { id: 'all-world', title: 'Mundo Completo', sub: 'Países + Ilhas · 240 total', icon: Sparkles, activeCls: 'bg-indigo-500/15 border-indigo-500 text-white', iconCls: 'bg-indigo-500 text-white' },
-                { id: 'brazil', title: 'Estados do Brasil', sub: '26 Estados + DF · 27 UFs', icon: Map, activeCls: 'bg-emerald-500/15 border-emerald-500 text-white', iconCls: 'bg-emerald-500 text-slate-950' },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = scope === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleSwitchScope(item.id)}
-                    className={`min-h-[88px] p-4 rounded-2xl border text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-2.5 ${
-                      active
-                        ? `${item.activeCls} shadow-lg`
-                        : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:bg-slate-900'
-                    }`}
-                  >
-                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${active ? item.iconCls : 'bg-slate-800 text-slate-400'}`}>
-                      <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
-                    </div>
-                    <div>
-                      <div className="font-bold text-sm leading-tight text-white">{item.title}</div>
-                      <div className="text-xs text-slate-400 mt-0.5 tabular-nums">{item.sub}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* COLEÇÕES DE BRASÕES */}
-            {collections.length > 0 && (
-              <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 mb-2.5">
-                  <Trophy className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Coleções de brasões e bandeiras</span>
+            {/* PACOTES DO JOGO (seleção múltipla, estilo gerações Pokémon) */}
+            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-400">
+                  <Grid className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Pacotes do jogo — marque os que entram no baralho</span>
                 </div>
-                <select
-                  value={isCollectionScope ? scope : ''}
-                  onChange={(e) => { if (e.target.value) { handleSwitchScope(e.target.value); if (challengeType === 'capital') setChallengeType('country'); } }}
-                  className="w-full min-h-[48px] rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 py-3 text-sm font-semibold text-white focus:outline-none focus:border-amber-500"
-                  aria-label="Escolher coleção de brasões"
-                >
-                  <option value="">Escolha uma coleção…</option>
-                  {collections.map((c) => (
-                    <option key={c.id} value={`col:${c.id}`}>{c.nome} · {c.total} itens</option>
-                  ))}
-                </select>
-                {activeCollection && (
-                  <p className="mt-2 text-xs text-amber-300 tabular-nums">
-                    Coleção ativa: {activeCollection.nome} — baralho completo de {activeCollection.total} itens, sem repetição.
-                  </p>
-                )}
+                <span className="text-xs font-bold text-amber-300 tabular-nums">
+                  {activeDatabase.length} itens no baralho
+                </span>
               </div>
-            )}
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: 'Tudo', packs: ['world', 'islands', 'brazil', ...collections.map((c) => `col:${c.id}`)] },
+                  { label: 'Só bandeiras', packs: ['world', 'islands', 'brazil'] },
+                  { label: 'Só brasões', packs: collections.map((c) => `col:${c.id}`) },
+                  { label: 'Brasil', packs: ['brazil', 'col:brasileirao_serie_a', 'col:brasileirao_serie_b'] },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    onClick={() => { sounds.playClick(); applyPacks(new Set(preset.packs)); }}
+                    className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800/80 text-slate-300 hover:bg-slate-800 transition-colors"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-sky-400 mb-1.5">Bandeiras</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: 'world', label: 'Países do Mundo · 195' },
+                    { id: 'islands', label: 'Ilhas e Territórios · 45' },
+                    { id: 'brazil', label: 'Estados do Brasil · 27' },
+                  ].map((pk) => {
+                    const active = selectedPacks.has(pk.id);
+                    return (
+                      <button
+                        key={pk.id}
+                        onClick={() => togglePack(pk.id)}
+                        aria-pressed={active}
+                        className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-bold transition-all active:scale-[0.98] tabular-nums ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-500 text-white'
+                            : 'bg-slate-800/50 border-slate-700/70 text-slate-400 hover:bg-slate-800'
+                        }`}
+                      >
+                        {active ? '✓ ' : ''}{pk.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {collections.length > 0 && (
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400 mb-1.5">Brasões e coleções</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {collections.map((c) => {
+                      const id = `col:${c.id}`;
+                      const active = selectedPacks.has(id);
+                      return (
+                        <button
+                          key={id}
+                          onClick={() => togglePack(id)}
+                          aria-pressed={active}
+                          className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-bold transition-all active:scale-[0.98] tabular-nums ${
+                            active
+                              ? 'bg-amber-500/20 border-amber-500 text-white'
+                              : 'bg-slate-800/50 border-slate-700/70 text-slate-400 hover:bg-slate-800'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}{c.nome} · {c.total}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* PAINEL DE CONFIGURAÇÃO DO DESAFIO */}
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5">
@@ -647,8 +674,8 @@ export default function App() {
                       color: 'text-sky-400',
                       activeCls: 'bg-sky-600/20 border-sky-500 text-white',
                       mult: '1.0x',
-                      title: isCollectionScope ? 'Nome do Item' : scope === 'brazil' ? 'Nome do Estado' : scope === 'islands' ? 'Nome da Ilha / Território' : 'Nome do País / Ilha',
-                      desc: isCollectionScope ? 'Veja o brasão e escolha o nome' : 'Veja a bandeira e escolha o nome'
+                      title: isCollectionScope && hasClassicPack ? 'Nome do Item' : isCollectionScope ? 'Nome do Item' : selectedPacks.has('brazil') && selectedPacks.size === 1 ? 'Nome do Estado' : 'Nome do País / Ilha',
+                      desc: isCollectionScope ? 'Veja a imagem e escolha o nome' : 'Veja a bandeira e escolha o nome'
                     },
                     {
                       id: 'pick-flag' as ChallengeType,
@@ -656,8 +683,8 @@ export default function App() {
                       color: 'text-emerald-400',
                       activeCls: 'bg-emerald-600/20 border-emerald-500 text-white',
                       mult: '1.2x',
-                      title: isCollectionScope ? 'Escolher o Brasão' : 'Escolher a Bandeira',
-                      desc: isCollectionScope ? 'Leia o nome e toque no brasão' : 'Leia a ficha e toque na bandeira'
+                      title: isCollectionScope && !hasClassicPack ? 'Escolher o Brasão' : 'Escolher a Imagem',
+                      desc: 'Leia o nome e toque na imagem certa'
                     },
                     {
                       id: 'capital' as ChallengeType,
@@ -948,7 +975,7 @@ export default function App() {
                     {challengeType === 'capital'
                       ? 'Qual é a capital do local desta bandeira?'
                       : isCollectionScope
-                        ? 'A quem pertence este brasão?'
+                        ? 'A quem pertence esta imagem?'
                         : scope === 'brazil'
                         ? 'A qual estado brasileiro pertence esta bandeira?'
                         : scope === 'islands'
